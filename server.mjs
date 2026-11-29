@@ -11,7 +11,7 @@
 // 设计约束（都是为了它自己别跟着挂）：
 //   1. 零依赖，只用 Node 内置模块；
 //   2. 页面完全自包含（见 page.mjs），不引用任何外部 CSS / JS / 字体 / 图片；
-//   3. 只发 GET 探测，不写任何远端数据；
+//   3. 对监控目标只发 GET 探测，不写任何远端数据；唯一的出站写入是"告警通知"发到你自己的 Webhook；
 //   4. 连续失败 2 次才算 down，避免抖动误报；
 //   5. 落盘失败不影响服务（退回纯内存）。
 //
@@ -23,14 +23,18 @@
 //   PAGE_TITLE      页面标题，默认 "MCJF 状态"
 //   PUBLIC          "0" 时不显示各目标的内部备注
 //   DATA_FILE       状态落盘路径，默认 ./data/state.json；设为 "" 关闭落盘
+//   RECHECK_MS      某目标首次探测失败后，隔多少毫秒再确认一次，默认 15000（0 关闭）
+//   告警相关（NOTIFY_WEBHOOK / ADMIN_TOKEN 等）见 notify.mjs 顶部注释
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderHtml } from './page.mjs';
+import { notify, notifyConfig, notifyTest, adminOk } from './notify.mjs';
 
 const PORT = Number(process.env.PORT || 5000); // Infrlo 把外部流量转到 0.0.0.0:5000
 const INTERVAL = Math.max(15, Number(process.env.PROBE_INTERVAL || 60)) * 1000;
+const RECHECK_MS = Math.max(0, Number(process.env.RECHECK_MS ?? 15000));
 const TIMEOUT = Math.max(1000, Number(process.env.TIMEOUT_MS || 8000));
 const TITLE = process.env.PAGE_TITLE || 'MCJF 状态';
 const SHOW_NOTE = process.env.PUBLIC !== '0';
@@ -43,13 +47,13 @@ const MAX_EVENTS = 120;
 
 const LABEL = { up: '正常', warn: '异常', down: '不可用', unknown: '待探测' };
 
-/** 默认监控目标。expect 里列出的状态码都算"通"。 */
+/** 默认监控目标。expect 里列出的状态码都算"通"；link 是页面"进入"按钮跳转地址（留空则不显示按钮）。 */
 const DEFAULTS = [
-  { id: 'site', name: '主站', url: 'https://mcjf.site/', expect: [200], note: 'Pages · mcjfsite11' },
-  { id: 'forum', name: '论坛', url: 'https://mcjf.site/mcjf/forum/', expect: [200], note: '主站内的路由' },
-  { id: 'netdisk', name: '网盘', url: 'https://netdisk.mcjf.site/', expect: [200, 301, 302, 401], note: 'Cloudflare Tunnel' },
-  { id: 'relay', name: '反代 relay', url: 'https://relay.mcjf.site/healthz', expect: [200], note: '独立 Pages 项目，可舍弃' },
-  { id: 'b2', name: 'B2 存储', url: 'https://s3.us-west-004.backblazeb2.com/MCJFblog/', expect: [200, 403], note: '403 也算通（未带签名）' },
+  { id: 'site', name: '主站', url: 'https://mcjf.site/', expect: [200], note: 'Pages · mcjfsite11', link: 'https://mcjf.site/' },
+  { id: 'forum', name: '论坛', url: 'https://mcjf.site/mcjf/forum/', expect: [200], note: '主站内的路由', link: 'https://mcjf.site/mcjf/forum/' },
+  { id: 'netdisk', name: '网盘', url: 'https://netdisk.mcjf.site/', expect: [200, 301, 302, 401], note: 'Cloudflare Tunnel', link: 'https://netdisk.mcjf.site/' },
+  { id: 'relay', name: '反代 relay', url: 'https://relay.mcjf.site/healthz', expect: [200], note: '独立 Pages 项目，可舍弃', link: 'https://relay.mcjf.site/' },
+  { id: 'b2', name: 'B2 存储', url: 'https://s3.us-west-004.backblazeb2.com/MCJFblog/', expect: [200, 403], note: '403 也算通（未带签名）', link: '' },
 ];
 
 function loadTargets() {
@@ -64,6 +68,7 @@ function loadTargets() {
       url: t.url,
       expect: Array.isArray(t.expect) && t.expect.length ? t.expect : [200],
       note: t.note || '',
+      link: typeof t.link === 'string' ? t.link : '',
     }));
   } catch (err) {
     console.warn('[status] TARGETS_JSON 解析失败，回退默认目标：' + err.message);
@@ -87,12 +92,25 @@ const state = new Map(
       ms: null,
       checkedAt: 0,
       checking: false,
+      downSince: 0, // 本次故障开始时间（进入 warn/down 的时刻），用于算中断时长
     },
   ]),
 );
 
 /** 事件流：状态发生变化时才写一条 */
 const events = [];
+
+let recheckTimer = null;
+/** 某目标刚失败一次时，提前补一轮探测，把"确认宕机"从 1 分钟缩到十几秒 */
+function scheduleRecheck() {
+  if (!RECHECK_MS || recheckTimer) return;
+  const need = [...state.values()].some((s) => s.consecutiveFails >= 1 && s.status !== 'down');
+  if (!need) return;
+  recheckTimer = setTimeout(() => {
+    recheckTimer = null;
+    runChecks().catch((e) => console.warn('[status] 复检出错：' + e.message));
+  }, RECHECK_MS).unref?.();
+}
 
 /* ------------------------------------------------------------------ 落盘 */
 
@@ -225,7 +243,8 @@ async function runChecks() {
     if (next !== s.status) {
       // 首次探测不算"事件"，避免重启后刷一堆 未知→正常
       if (s.status !== 'unknown') {
-        events.push({
+        const wasDown = s.status === 'warn' || s.status === 'down';
+        const evt = {
           t,
           id: s.target.id,
           name: s.target.name,
@@ -234,8 +253,16 @@ async function runChecks() {
           code: r.code,
           ms: r.ms,
           err: r.err,
-        });
+          fails: s.consecutiveFails,
+          downSince: wasDown ? s.downSince : 0,
+        };
+        events.push(evt);
         if (events.length > MAX_EVENTS * 2) events.splice(0, events.length - MAX_EVENTS);
+        if (next === 'warn' || next === 'down') s.downSince = s.downSince || t;
+        if (next === 'up') s.downSince = 0;
+        notify(evt).catch(() => {});
+      } else if (next === 'warn' || next === 'down') {
+        s.downSince = t;
       }
       s.status = next;
     }
@@ -243,6 +270,7 @@ async function runChecks() {
     pruneBuckets(s);
   }
   scheduleSave();
+  scheduleRecheck();
 }
 
 /* ------------------------------------------------------------------ 汇总 */
@@ -285,6 +313,7 @@ function summarize() {
       id: s.target.id,
       name: s.target.name,
       url: s.target.url,
+      link: s.target.link || '',
       note: SHOW_NOTE ? s.target.note : '',
       status: s.status,
       code: s.code,
@@ -316,6 +345,7 @@ function summarize() {
     targets,
     events: events.slice(-MAX_EVENTS).sort((a, b) => b.t - a.t),
     labels: LABEL,
+    notify: notifyConfig(),
   };
 }
 
@@ -349,6 +379,18 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(summarize()));
   }
 
+  // 发一条测试通知：POST/GET /api/notify/test?token=<ADMIN_TOKEN>（或请求头 x-admin-token）
+  if (url.pathname === '/api/notify/test') {
+    const token = url.searchParams.get('token') || req.headers['x-admin-token'] || '';
+    if (!adminOk(token)) {
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      return res.end(JSON.stringify({ ok: false, error: '未配置 ADMIN_TOKEN 或 token 不对' }));
+    }
+    const sent = await notifyTest();
+    res.writeHead(sent ? 200 : 502, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ ok: sent, notify: notifyConfig() }));
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405);
     return res.end();
@@ -371,7 +413,8 @@ const server = http.createServer(async (req, res) => {
 loadSaved();
 
 server.listen(PORT, '0.0.0.0', async () => {
-  console.log(`[status] listening 0.0.0.0:${PORT} | targets=${TARGETS.length} | interval=${INTERVAL / 1000}s | data=${DATA_FILE || '(内存)'}`);
+  const n = notifyConfig();
+  console.log(`[status] listening 0.0.0.0:${PORT} | targets=${TARGETS.length} | interval=${INTERVAL / 1000}s | data=${DATA_FILE || '(内存)'} | notify=${n.enabled ? n.channel : '关'}`);
   await runChecks();
   setInterval(() => runChecks().catch((e) => console.warn('[status] 探测出错：' + e.message)), INTERVAL);
 });

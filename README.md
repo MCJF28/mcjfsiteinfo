@@ -71,7 +71,33 @@
 | GET | `/` | 状态页 |
 | GET | `/api/status` | 当前快照 JSON（含时间轴桶与事件，可跨域） |
 | POST | `/api/refresh` | 立刻探测一轮 |
+| POST/GET | `/api/notify/test?token=<ADMIN_TOKEN>` | 发一条测试通知（需配置 `ADMIN_TOKEN`，否则 404） |
 | GET | `/healthz` | 本服务自身存活 |
+
+## 异常告警
+
+某个目标从正常变为**不可用**（连续 2 次失败）时，立刻往你配的 Webhook 推一条通知；恢复后再推一条"已恢复，中断约 X 分钟"。
+第一次失败后 **15 秒内**会补一次确认探测，所以从真挂到收到通知通常在 20 秒上下，不用等下一个 60 秒周期。
+
+- 只在状态翻转时发；持续挂着默认每 30 分钟重复提醒一次（`NOTIFY_REPEAT_MIN=0` 关闭）
+- 单次抖动（失败一次就恢复）默认不打扰；想第一次失败就报设 `NOTIFY_MIN_LEVEL=warn`
+- 发送失败只写日志，不影响探测；页面底部会显示当前接的是哪个渠道
+
+支持渠道（填 `NOTIFY_WEBHOOK` 后按域名自动识别；走了中转识别不出就加 `NOTIFY_TYPE=feishu|wecom|dingtalk|discord|slack|bark|serverchan|generic`）：
+
+| 渠道 | `NOTIFY_WEBHOOK` 填什么 | 备注 |
+|---|---|---|
+| 飞书群机器人 | `https://open.feishu.cn/open-apis/bot/v2/hook/…` | 群设置 → 群机器人 → 自定义机器人；开了"签名校验"再把密钥填 `NOTIFY_SECRET` |
+| 企业微信群机器人 | `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…` | |
+| 钉钉群机器人 | `https://oapi.dingtalk.com/robot/send?access_token=…` | "加签"的密钥填 `NOTIFY_SECRET` |
+| Bark（iOS） | `https://api.day.app/<Key>` | |
+| Server酱（微信） | `https://sctapi.ftqq.com<SendKey>.send` | |
+| Discord / Slack | 平台给的 Webhook 地址 | |
+| 通用 | 任意 URL | `POST` JSON：`{"title":"…","text":"…"}` |
+
+另可同时推 Telegram：`NOTIFY_TELEGRAM_BOT_TOKEN` + `NOTIFY_TELEGRAM_CHAT_ID`。
+
+**边界**：状态页自己所在机器挂了，自然发不出通知——它是旁路，不是保险箱。
 
 ## 环境变量
 
@@ -84,13 +110,22 @@
 | `PAGE_TITLE` | `MCJF 状态` | 页面标题 |
 | `PUBLIC` | 显示 | 设为 `0` 时隐藏卡片上的备注 |
 | `DATA_FILE` | `./data/state.json` | 历史落盘路径，设为空字符串关闭 |
+| `RECHECK_MS` | `15000` | 首次失败后多久补一次确认探测，`0` 关闭 |
+| `NOTIFY_WEBHOOK` | 无 | 告警 Webhook 地址，不配则不发通知（渠道见上） |
+| `NOTIFY_TYPE` | 按域名识别 | 强制指定渠道 |
+| `NOTIFY_SECRET` | 无 | 飞书签名 / 钉钉加签密钥 |
+| `NOTIFY_MIN_LEVEL` | `down` | `down`=确认宕机才报，`warn`=首次失败就报 |
+| `NOTIFY_RECOVER` | `1` | 恢复时是否通知 |
+| `NOTIFY_REPEAT_MIN` | `30` | 持续故障重复提醒间隔（分钟），`0` 只报一次 |
+| `ADMIN_TOKEN` | 无 | 测试接口口令；不设则 `/api/notify/test` 返回 404 |
+| `STATUS_URL` | 无 | 通知里附的状态页链接 |
 
-`TARGETS_JSON` 示例：
+`TARGETS_JSON` 示例（`link` 是页面"进入"按钮的跳转地址，留空则不显示按钮；`id` 取 `site/forum/netdisk/relay/b2` 会套用对应图标）：
 
 ```json
 [
-  { "id": "site", "name": "主站", "url": "https://mcjf.site/", "expect": [200], "note": "Pages" },
-  { "id": "netdisk", "name": "网盘", "url": "https://netdisk.mcjf.site/", "expect": [200,302], "note": "Tunnel" }
+  { "id": "site", "name": "主站", "url": "https://mcjf.site/", "expect": [200], "note": "Pages", "link": "https://mcjf.site/" },
+  { "id": "netdisk", "name": "网盘", "url": "https://netdisk.mcjf.site/", "expect": [200,302], "note": "Tunnel", "link": "https://netdisk.mcjf.site/" }
 ]
 ```
 
@@ -100,16 +135,17 @@
 |---|---|
 | `server.mjs` | 探测调度、时间轴聚合、事件记录、落盘、HTTP 路由 |
 | `page.mjs` | 状态页的 HTML / CSS / 前端脚本（完全自包含） |
+| `notify.mjs` | 异常告警：多渠道 Webhook 推送、签名、节流 |
 | `package.json` | 启动命令 `node server.mjs` |
 
 ## 部署到 Infrlo
 
-1. 把本目录**根层的 6 个文件**推到 GitHub 仓库根目录（不要上传 zip，Infrlo 不会解压）。
+1. 把本目录**根层的 7 个文件**推到 GitHub 仓库根目录（不要上传 zip，Infrlo 不会解压）。
 2. 打开 `dash.infrlo.com` → New application：
    - **私有仓库**：点 `GitHub` 卡片，安装 Infrlo GitHub App 并授权该仓库；
    - **公开仓库**：点 `Public Git URL`，填 `https://github.com/<你>/<仓库>`，仓库必须公开。
 3. Runtime 选 `Node.js`，Build `npm install`，Run `npm start`，端口默认 5000，无需改。
-4. 环境变量可以一个都不填。
-5. 部署完打开 `https://<app>.infrlo.com/`。
+4. 环境变量可以一个都不填；要告警就填 `NOTIFY_WEBHOOK` + `ADMIN_TOKEN` + `STATUS_URL`（应用 → Settings → Environment Variables，Webhook 可标 Secret）。
+5. 部署完打开 `https://<app>.infrlo.com/`，再访问一次 `https://<app>.infrlo.com/api/notify/test?token=<ADMIN_TOKEN>`，手机收到消息就通了。
 
 > 免费档只有 0.1 vCPU / 512 MB，这台机器只做探测，别拿它跑别的东西。

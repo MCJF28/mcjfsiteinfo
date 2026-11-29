@@ -3,9 +3,13 @@
 //   · 卡片 14px 圆角 + 1px 细描边 + 柔阴影
 //   · 深浅主题变量与主站同名，localStorage 共用 'mcjf-theme'
 //   · 页面完全自包含：不引任何外部 CSS / JS / 字体 / 图片
+//   · 每个目标带"进入"按钮（targets[].link 为空则不显示），顶部带"返回主站"
+// 注意：本文件整体是一个模板字符串，客户端脚本里不要出现反斜杠（如正则 \/），会被外层转义。
 
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const HOME_URL = 'https://mcjf.site/';
 
 function bannerText(snap) {
   if (snap.overall === 'up') return '全部服务正常';
@@ -18,6 +22,7 @@ export function renderHtml(snap, title) {
   const data = JSON.stringify(snap).replace(/</g, '\\u003c');
   const hours = snap.windowHours;
   const ticks = [hours + ' 小时前', hours * 0.75 + 'h', hours * 0.5 + 'h', hours * 0.25 + 'h', '现在'];
+  const okCount = snap.targets.filter((t) => t.status === 'up').length;
 
   return `<!doctype html>
 <html lang="zh-CN" data-theme="light">
@@ -37,30 +42,31 @@ export function renderHtml(snap, title) {
 </script>
 <style>
   :root{
-    --bg:#f6f7f9;--bg-card:#fff;--bg-soft:#eef0f3;--bg-tint:#fff5ec;
+    --bg:#f6f7f9;--bg-card:#fff;--bg-soft:#eef0f3;--bg-tint:#fff5ec;--bg-hover:#fafbfc;
     --line:#e3e6ea;--line-strong:#c9cfd7;
     --ink:#15181d;--ink-2:#3f454e;--muted:#6b7480;
     --accent:#ff6a1f;--accent-strong:#e25510;--accent-soft:rgba(255,106,31,.12);
-    --ok:#12a35a;--warn:#b8791a;--danger:#d64545;
+    --ok:#12a35a;--ok-soft:rgba(18,163,90,.12);--warn:#b8791a;--warn-soft:rgba(184,121,26,.14);--danger:#d64545;--danger-soft:rgba(214,69,69,.12);
     --r:14px;--r-lg:20px;
     --shadow-sm:0 4px 16px rgba(21,24,29,.05);
     --shadow-md:0 12px 34px rgba(21,24,29,.09);
     --sans:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
-    --wrap:1000px;
+    --wrap:1040px;
     color-scheme:light;
   }
   html[data-theme="dark"]{
-    --bg:#0b0e14;--bg-card:#141926;--bg-soft:#1b2231;--bg-tint:#251710;
+    --bg:#0b0e14;--bg-card:#141926;--bg-soft:#1b2231;--bg-tint:#251710;--bg-hover:#171d2c;
     --line:#242e3e;--line-strong:#3a4763;
     --ink:#eef3fa;--ink-2:#c6d0dd;--muted:#97a2b6;
     --accent:#ff7a33;--accent-strong:#ff9a63;--accent-soft:rgba(255,122,51,.14);
-    --ok:#3fdc97;--warn:#ffc53d;--danger:#ff6b6b;
+    --ok:#3fdc97;--ok-soft:rgba(63,220,151,.14);--warn:#ffc53d;--warn-soft:rgba(255,197,61,.15);--danger:#ff6b6b;--danger-soft:rgba(255,107,107,.15);
     --shadow-sm:0 8px 22px -12px rgba(0,0,0,.65),0 1px 0 rgba(255,255,255,.045) inset;
     --shadow-md:0 18px 42px -18px rgba(0,0,0,.8),0 0 24px -10px rgba(255,122,51,.16);
     color-scheme:dark;
   }
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   html,body{margin:0;padding:0}
   body{
     background:var(--bg);color:var(--ink);font-family:var(--sans);
@@ -68,131 +74,223 @@ export function renderHtml(snap, title) {
     text-rendering:optimizeLegibility;min-height:100vh;
   }
   body::before{
-    content:"";position:fixed;inset:0 0 auto 0;height:300px;pointer-events:none;z-index:0;
-    background:radial-gradient(60% 100% at 50% 0%,var(--accent-soft),transparent 70%);
+    content:"";position:fixed;inset:0 0 auto 0;height:360px;pointer-events:none;z-index:0;
+    background:
+      radial-gradient(55% 90% at 50% 0%,var(--accent-soft),transparent 70%),
+      radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0);
+    background-size:auto,22px 22px;
+    -webkit-mask-image:linear-gradient(#000 0%,transparent 100%);
+            mask-image:linear-gradient(#000 0%,transparent 100%);
   }
-  .wrap{position:relative;z-index:1;max-width:var(--wrap);margin:0 auto;padding:38px 20px 56px}
-  header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-  .brand{display:flex;align-items:center;gap:10px}
-  .mark{width:30px;height:30px;border-radius:9px;flex:0 0 auto;
+  .wrap{position:relative;z-index:1;max-width:var(--wrap);margin:0 auto;padding:40px 22px 60px}
+
+  /* 顶栏 */
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:13px;min-width:0}
+  .mark{width:40px;height:40px;border-radius:12px;flex:0 0 auto;position:relative;overflow:hidden;
     background:linear-gradient(140deg,var(--accent),var(--accent-strong));
-    box-shadow:0 6px 18px -8px rgba(255,106,31,.7)}
-  h1{font-size:20px;line-height:1.3;margin:0;font-weight:650;letter-spacing:.2px}
-  .sub{color:var(--muted);font-size:12.5px;margin-top:3px}
-  .actions{display:flex;align-items:center;gap:8px}
-  .btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 13px;
-    border:1px solid var(--line);border-radius:10px;background:var(--bg-card);
-    color:var(--ink-2);font-size:12.5px;font-family:inherit;cursor:pointer;
-    transition:border-color .18s,color .18s,transform .18s}
-  .btn:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px)}
-  .btn:disabled{opacity:.55;cursor:default;transform:none}
-  .btn.icon{width:34px;padding:0;justify-content:center}
-  .btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+    box-shadow:0 10px 24px -10px rgba(255,106,31,.75)}
+  .mark::before{content:"";position:absolute;left:10px;right:10px;bottom:11px;height:3px;border-radius:2px;background:#fff;opacity:.55}
+  .mark::after{content:"";position:absolute;left:10px;top:11px;width:12px;height:12px;border-radius:50%;
+    border:3px solid #fff;background:transparent}
+  h1{font-size:21px;line-height:1.25;margin:0;font-weight:700;letter-spacing:.2px}
+  h1 small{font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-soft);
+    padding:2px 8px;border-radius:999px;margin-left:8px;vertical-align:middle;letter-spacing:.6px}
+  .sub{color:var(--muted);font-size:12.5px;margin-top:4px}
+  .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .btn{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 14px;
+    border:1px solid var(--line);border-radius:11px;background:var(--bg-card);
+    color:var(--ink-2);font-size:13px;font-weight:500;font-family:inherit;cursor:pointer;text-decoration:none;
+    box-shadow:var(--shadow-sm);
+    transition:border-color .18s,color .18s,transform .18s,box-shadow .18s}
+  .btn:hover{border-color:var(--accent);color:var(--accent);transform:translateY(-1px);box-shadow:var(--shadow-md)}
+  .btn:active{transform:translateY(0)}
+  .btn:disabled{opacity:.55;cursor:default;transform:none;box-shadow:var(--shadow-sm)}
+  .btn.icon{width:36px;padding:0;justify-content:center}
+  .btn.primary{background:linear-gradient(140deg,var(--accent),var(--accent-strong));border-color:transparent;color:#fff;
+    box-shadow:0 10px 24px -10px rgba(255,106,31,.8)}
+  .btn.primary:hover{color:#fff;filter:brightness(1.06);border-color:transparent}
+  .btn svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
   .theme-sun{display:none}
   html[data-theme="dark"] .theme-sun{display:block}
   html[data-theme="dark"] .theme-moon{display:none}
 
-  .panel{background:var(--bg-card);border:1px solid var(--line);border-radius:var(--r);
-    box-shadow:var(--shadow-sm);padding:18px 20px;margin-bottom:14px}
-  .banner{display:flex;align-items:center;gap:11px;padding:15px 20px;margin-bottom:14px;
-    background:var(--bg-card);border:1px solid var(--line);border-radius:var(--r);
-    box-shadow:var(--shadow-sm);font-weight:600}
-  .dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:0 0 auto}
-  .dot.up{background:var(--ok);box-shadow:0 0 0 4px rgba(18,163,90,.14)}
-  .dot.warn{background:var(--warn);box-shadow:0 0 0 4px rgba(184,121,26,.14)}
-  .dot.down{background:var(--danger);box-shadow:0 0 0 4px rgba(214,69,69,.14)}
-  .dot.unknown{background:var(--muted);box-shadow:0 0 0 4px rgba(107,116,128,.14)}
-  .banner small{margin-left:auto;font-weight:400;color:var(--muted);font-size:12px}
+  /* 总览横幅 */
+  .banner{position:relative;overflow:hidden;display:flex;align-items:center;gap:14px;padding:18px 22px;margin-bottom:14px;
+    background:var(--bg-card);border:1px solid var(--line);border-radius:var(--r-lg);
+    box-shadow:var(--shadow-sm)}
+  .banner::after{content:"";position:absolute;inset:0 0 auto 0;height:3px;
+    background:linear-gradient(90deg,var(--ok),var(--ok));opacity:.9}
+  .banner.warn::after{background:linear-gradient(90deg,var(--warn),var(--accent))}
+  .banner.down::after{background:linear-gradient(90deg,var(--danger),#ff8a5b)}
+  .banner.unknown::after{background:linear-gradient(90deg,var(--line-strong),var(--accent))}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);flex:0 0 auto}
+  .dot.up{background:var(--ok);box-shadow:0 0 0 5px var(--ok-soft);animation:pulse 2.4s ease-out infinite}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 5px var(--warn-soft)}
+  .dot.down{background:var(--danger);box-shadow:0 0 0 5px var(--danger-soft);animation:pulse 1.4s ease-out infinite}
+  .dot.unknown{background:var(--muted);box-shadow:0 0 0 5px var(--bg-soft)}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 var(--ok-soft)}70%{box-shadow:0 0 0 10px transparent}100%{box-shadow:0 0 0 0 transparent}}
+  .banner .txt{font-weight:700;font-size:16px;letter-spacing:.2px;min-width:0}
+  .banner .txt small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:1px}
+  .banner .right{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:999px;
+    font-size:12px;font-weight:600;font-family:var(--mono);border:1px solid var(--line);background:var(--bg-soft);color:var(--ink-2)}
+  .chip i{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+  .chip.ok{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+  .chip.ok i{background:var(--ok)}
+  .chip.warn{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+  .chip.warn i{background:var(--warn)}
+  .chip.bad{color:var(--danger);background:var(--danger-soft);border-color:transparent}
+  .chip.bad i{background:var(--danger)}
+  .chip.time{font-family:var(--mono);font-weight:500;color:var(--muted)}
 
-  .sec-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:22px 0 10px}
-  .sec-title h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.4px;color:var(--ink-2);text-transform:uppercase}
+  .sec-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:24px 0 10px}
+  .sec-title h2{font-size:13px;margin:0;font-weight:700;letter-spacing:.5px;color:var(--ink-2)}
+  .sec-title h2::before{content:"";display:inline-block;width:3px;height:12px;border-radius:2px;background:var(--accent);margin-right:9px;vertical-align:-1px}
   .sec-title span{font-size:12px;color:var(--muted)}
 
+  .panel{background:var(--bg-card);border:1px solid var(--line);border-radius:var(--r);
+    box-shadow:var(--shadow-sm);padding:6px 20px 14px;margin-bottom:14px}
+
   /* 时间轴 */
-  .tl-head{display:flex;align-items:center;gap:14px;padding:0 2px 8px;color:var(--muted);font-size:11.5px}
-  .tl-head .spacer{flex:0 0 168px}
+  .tl-head{display:flex;align-items:center;gap:16px;padding:12px 12px 8px;color:var(--muted);font-size:11.5px}
+  .tl-head .spacer{flex:0 0 196px}
   .ticks{flex:1 1 auto;display:flex;justify-content:space-between;font-family:var(--mono)}
-  .tl-head .spacer2{flex:0 0 96px}
-  .tl-row{display:flex;align-items:center;gap:14px;padding:9px 2px;border-top:1px solid var(--line)}
-  .tl-row:first-of-type{border-top:0}
-  .tl-name{flex:0 0 168px;min-width:0}
-  .tl-name b{display:block;font-weight:600;font-size:13.5px;letter-spacing:.2px}
+  .tl-head .spacer2{flex:0 0 90px;text-align:right}
+  .tl-head .spacer3{flex:0 0 64px}
+  .tl-row{display:flex;align-items:center;gap:16px;padding:11px 12px;border-top:1px solid var(--line);border-radius:10px;
+    transition:background .15s}
+  .tl-row:hover{background:var(--bg-hover)}
+  .tl-name{flex:0 0 196px;min-width:0;display:flex;align-items:center;gap:10px}
+  .tl-ico{width:34px;height:34px;border-radius:10px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+    background:var(--bg-soft);color:var(--muted)}
+  .tl-ico svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .tl-row.up .tl-ico{color:var(--ok);background:var(--ok-soft)}
+  .tl-row.warn .tl-ico{color:var(--warn);background:var(--warn-soft)}
+  .tl-row.down .tl-ico{color:var(--danger);background:var(--danger-soft)}
+  .tl-name .txt{min-width:0}
+  .tl-name b{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13.5px;letter-spacing:.2px;white-space:nowrap}
+  .nm{color:inherit}
+  .nm:hover{color:var(--accent)}
   .tl-name i{display:block;color:var(--muted);font-size:11.5px;font-style:normal;font-family:var(--mono);
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .bars{flex:1 1 auto;display:flex;gap:1px;height:28px;align-items:stretch;min-width:120px}
-  .b{flex:1 1 0;min-width:2px;border-radius:2.5px;background:var(--bg-soft);transition:transform .12s}
-  .b:hover{transform:scaleY(1.16)}
-  .b.ok{background:var(--ok);opacity:.92}
-  .b.partial{background:var(--warn)}
-  .b.bad{background:var(--danger)}
-  .tl-stat{flex:0 0 96px;text-align:right;font-family:var(--mono);font-size:12px;color:var(--ink-2)}
-  .tl-stat b{display:block;font-size:12.5px;color:var(--ink)}
-  .tl-stat.dim{color:var(--muted)}
-  .legend{display:flex;flex-wrap:wrap;gap:14px;color:var(--muted);font-size:11.5px;margin-top:12px;
-    padding-top:11px;border-top:1px solid var(--line)}
-  .legend span{display:inline-flex;align-items:center;gap:5px}
-  .legend i{display:inline-block;width:14px;height:8px;border-radius:2px;background:var(--bg-soft)}
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}
+  .bars{flex:1 1 auto;display:flex;gap:2px;height:30px;align-items:stretch;min-width:120px}
+  .b{flex:1 1 0;min-width:2px;border-radius:3px;background:var(--bg-soft);transition:transform .12s,filter .12s}
+  .b:hover{transform:scaleY(1.18);filter:brightness(1.08)}
+  .b.ok{background:linear-gradient(180deg,color-mix(in srgb,var(--ok) 78%,#fff),var(--ok))}
+  html[data-theme="dark"] .b.ok{background:linear-gradient(180deg,var(--ok),color-mix(in srgb,var(--ok) 72%,#000))}
+  .b.partial{background:linear-gradient(180deg,color-mix(in srgb,var(--warn) 78%,#fff),var(--warn))}
+  .b.bad{background:linear-gradient(180deg,color-mix(in srgb,var(--danger) 78%,#fff),var(--danger))}
+  .tl-stat{flex:0 0 90px;text-align:right;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+  .tl-stat b{display:block;font-size:13px;color:var(--ink);font-weight:600}
+  .tl-go{flex:0 0 64px;display:flex;justify-content:flex-end}
+  .go{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:30px;min-width:58px;padding:0 10px;
+    border:1px solid var(--line);border-radius:9px;background:var(--bg-card);color:var(--ink-2);
+    font-size:12px;font-weight:600;font-family:inherit;cursor:pointer;text-decoration:none;
+    transition:border-color .15s,color .15s,background .15s,transform .15s}
+  .go:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft);transform:translateY(-1px)}
+  .go svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .go.none{visibility:hidden}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;color:var(--muted);font-size:11.5px;margin:6px 12px 0;
+    padding-top:12px;border-top:1px solid var(--line)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .legend i{display:inline-block;width:16px;height:9px;border-radius:3px;background:var(--bg-soft)}
   .legend i.ok{background:var(--ok)}
   .legend i.partial{background:var(--warn)}
   .legend i.bad{background:var(--danger)}
-  .pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:2px 9px;border-radius:999px;
-    border:1px solid var(--line);color:var(--ink-2);background:var(--bg-soft);white-space:nowrap}
-  .pill.up{color:var(--ok);background:rgba(18,163,90,.1);border-color:rgba(18,163,90,.26)}
-  .pill.warn{color:var(--warn);background:rgba(184,121,26,.1);border-color:rgba(184,121,26,.26)}
-  .pill.down{color:var(--danger);background:rgba(214,69,69,.1);border-color:rgba(214,69,69,.26)}
+  .legend .r{margin-left:auto}
+  .pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:1px 8px;border-radius:999px;
+    border:1px solid var(--line);color:var(--ink-2);background:var(--bg-soft);white-space:nowrap;font-weight:600}
+  .pill.up{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+  .pill.warn{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+  .pill.down{color:var(--danger);background:var(--danger-soft);border-color:transparent}
   .pill.unknown{color:var(--muted);background:var(--bg-soft);border-color:var(--line)}
 
   /* 事件流 */
-  .ev-empty{color:var(--muted);font-size:12.5px;padding:6px 0 2px}
-  .ev{position:relative;padding:0 0 16px 26px}
-  .ev:last-child{padding-bottom:0}
-  .ev::before{content:"";position:absolute;left:4px;top:6px;width:8px;height:8px;border-radius:50%;
-    background:var(--ok);box-shadow:0 0 0 3px rgba(18,163,90,.12)}
-  .ev.down::before{background:var(--danger);box-shadow:0 0 0 3px rgba(214,69,69,.12)}
-  .ev.warn::before{background:var(--warn);box-shadow:0 0 0 3px rgba(184,121,26,.12)}
-  .ev::after{content:"";position:absolute;left:7.5px;top:16px;bottom:0;width:1px;background:var(--line)}
+  .ev-empty{color:var(--muted);font-size:12.5px;padding:14px 12px 12px;display:flex;align-items:center;gap:10px}
+  .ev-empty svg{width:18px;height:18px;fill:none;stroke:var(--ok);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+  .ev{position:relative;padding:2px 12px 18px 36px}
+  .ev:last-child{padding-bottom:8px}
+  .ev::before{content:"";position:absolute;left:14px;top:11px;width:9px;height:9px;border-radius:50%;
+    background:var(--ok);box-shadow:0 0 0 4px var(--ok-soft)}
+  .ev.down::before{background:var(--danger);box-shadow:0 0 0 4px var(--danger-soft)}
+  .ev.warn::before{background:var(--warn);box-shadow:0 0 0 4px var(--warn-soft)}
+  .ev::after{content:"";position:absolute;left:18px;top:22px;bottom:0;width:1px;background:var(--line)}
   .ev:last-child::after{display:none}
   .ev-time{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
   .ev-body{font-size:13px;margin-top:1px}
   .ev-body b{font-weight:600}
   .ev-body em{font-style:normal;color:var(--muted)}
-  .ev-detail{font-family:var(--mono);font-size:11.5px;color:var(--danger);margin-top:2px}
+  .ev-detail{font-family:var(--mono);font-size:11.5px;color:var(--danger);margin-top:3px;
+    background:var(--danger-soft);padding:3px 8px;border-radius:6px;display:inline-block}
 
   footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
-    color:var(--muted);font-size:12px;margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+    color:var(--muted);font-size:12px;margin-top:24px;padding-top:16px;border-top:1px solid var(--line);align-items:center}
+  footer .links{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
   a{color:var(--accent);text-decoration:none}
   a:hover{color:var(--accent-strong)}
   :where(button,a):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 
-  @media (max-width:720px){
-    .wrap{padding:26px 14px 44px}
-    .tl-head .spacer,.tl-name{flex-basis:104px}
-    .tl-head .spacer2,.tl-stat{flex-basis:72px;font-size:11px}
-    .bars{height:22px;gap:1px}
-    .tl-row{gap:10px}
+  @media (max-width:860px){
+    .tl-head .spacer,.tl-name{flex-basis:150px}
+    .tl-name i{max-width:100px}
   }
+  @media (max-width:720px){
+    .wrap{padding:26px 14px 44px;max-width:100vw;overflow-x:hidden}
+    header{align-items:flex-start}
+    .tl-head .spacer,.tl-name{flex-basis:112px}
+    .tl-name b{white-space:normal;flex-wrap:wrap;row-gap:2px}
+    .tl-name .txt{min-width:0}
+    .tl-head .spacer2,.tl-stat{flex-basis:54px;font-size:10.5px}
+    .tl-stat b{font-size:11.5px}
+    .tl-head .spacer3,.tl-go{flex-basis:0;display:none}
+    .tl-ico{display:none}
+    .bars{height:24px;gap:0;min-width:0}
+    .bars .b{min-width:1px;border-radius:1.5px}
+    .tl-row{gap:8px;padding:10px 6px}
+    .tl-head,.panel{padding-left:8px;padding-right:8px}
+    .banner{padding:16px 16px}
+    .banner .right{margin-left:0}
+    .ticks span:nth-child(even){visibility:hidden}
+  }
+  @media (prefers-reduced-motion:reduce){.dot.up,.dot.down{animation:none}.btn,.go,.b{transition:none}}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <div class="brand"><span class="mark" aria-hidden="true"></span><h1>${esc(title)}</h1></div>
-      <div class="sub">旁路监控 · 每 ${snap.intervalSec}s 探测一轮 · 时间轴每格 ${snap.bucketMinutes} 分钟 · 与主站不同平台</div>
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <div>
+        <h1>${esc(title)}<small>STATUS</small></h1>
+        <div class="sub">旁路监控 · 每 ${snap.intervalSec}s 探测一轮 · 时间轴每格 ${snap.bucketMinutes} 分钟 · 与主站不同平台</div>
+      </div>
     </div>
     <div class="actions">
+      <a class="btn primary" href="${HOME_URL}" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.2 12 4l8.5 7.2"/><path d="M5.5 10.2V20h13v-9.8"/><path d="M10 20v-5.5h4V20"/></svg>
+        返回主站
+      </a>
+      <button class="btn" id="refresh" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4.3h-4.3"/></svg>
+        立即探测
+      </button>
       <button class="btn icon" id="theme" type="button" aria-label="切换深浅色" title="切换深浅色">
         <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
         <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.4a7.6 7.6 0 0 1-10.6-9 8.2 8.2 0 1 0 10.6 9z"/></svg>
       </button>
-      <button class="btn" id="refresh" type="button">立即探测</button>
     </div>
   </header>
 
-  <div class="banner">
+  <div class="banner ${snap.overall}" id="banner">
     <span class="dot ${snap.overall}" id="overall-dot"></span>
-    <span id="overall-text">${esc(bannerText(snap))}</span>
-    <small id="overall-sub">最近 ${hours} 小时</small>
+    <div class="txt"><span id="overall-text">${esc(bannerText(snap))}</span><small id="overall-sub">最近 ${hours} 小时</small></div>
+    <div class="right" id="overall-chips">
+      <span class="chip ok"><i></i><b id="c-ok">${okCount}</b>&nbsp;正常</span>
+      <span class="chip warn" id="c-warn-w" hidden><i></i><b id="c-warn">0</b>&nbsp;异常</span>
+      <span class="chip bad" id="c-bad-w" hidden><i></i><b id="c-bad">0</b>&nbsp;不可用</span>
+      <span class="chip time" id="c-time">—</span>
+    </div>
   </div>
 
   <div class="sec-title">
@@ -203,7 +301,8 @@ export function renderHtml(snap, title) {
     <div class="tl-head">
       <span class="spacer">服务</span>
       <span class="ticks">${ticks.map((t) => `<span>${esc(t)}</span>`).join('')}</span>
-      <span class="spacer2" style="text-align:right">可用率</span>
+      <span class="spacer2">可用率</span>
+      <span class="spacer3"></span>
     </div>
     <div id="rows"></div>
     <div class="legend">
@@ -211,6 +310,7 @@ export function renderHtml(snap, title) {
       <span><i class="partial"></i>部分失败</span>
       <span><i class="bad"></i>全部失败</span>
       <span><i></i>无数据</span>
+      <span class="r">鼠标悬停格子可看明细</span>
     </div>
   </div>
 
@@ -221,15 +321,31 @@ export function renderHtml(snap, title) {
   <div class="panel" id="events"></div>
 
   <footer>
-    <span>只读探测 · 不发写请求 · 历史落盘于本机</span>
-    <span>与主站同款视觉：<a href="https://mcjf.site/" target="_blank" rel="noopener">mcjf.site</a></span>
+    <span>只读探测 · 不发写请求 · 历史落盘于本机 · <span id="notify-state"></span></span>
+    <span class="links">
+      <a href="https://mcjf.site/" target="_blank" rel="noopener">主站</a>
+      <a href="https://mcjf.site/mcjf/forum/" target="_blank" rel="noopener">论坛</a>
+      <a href="https://netdisk.mcjf.site/" target="_blank" rel="noopener">网盘</a>
+      <span>与主站同款视觉</span>
+    </span>
   </footer>
 </div>
 
 <script>
 const initial = ${data};
 const NAME = { up: '正常', warn: '异常', down: '不可用', unknown: '待探测' };
-
+const ICON = {
+  site: '<path d="M3.5 11.2 12 4l8.5 7.2"/><path d="M5.5 10.2V20h13v-9.8"/><path d="M10 20v-5.5h4V20"/>',
+  forum: '<path d="M4 5.5h16v10.5H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  netdisk: '<ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3V6"/><path d="M4.5 12v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/>',
+  relay: '<path d="M4 7h13l-3-3"/><path d="M20 17H7l3 3"/><path d="M4 7l4 10M20 17l-4-10"/>',
+  b2: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h4a2 2 0 0 1 0 4H8zM8 13h4.5a2 2 0 0 1 0 4H8z"/>',
+};
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
 function fmtTime(ts) {
   if (!ts) return '—';
   const d = new Date(ts);
@@ -255,11 +371,20 @@ function renderRows(snap) {
       return '<div class="b ' + cls + '" title="' + tip + '"></div>';
     }).join('');
     const uptime = t.uptime == null ? '—' : t.uptime + '%';
-    return '<div class="tl-row">'
-      + '<div class="tl-name"><b>' + t.name + ' <span class="pill ' + t.status + '">' + (NAME[t.status] || t.status) + '</span></b>'
-      + '<i title="' + t.url + '">' + t.url.replace('https://', '').replace('http://', '') + '</i></div>'
+    const host2 = t.url.replace('https://', '').replace('http://', '');
+    const go = t.link
+      ? '<a class="go" href="' + esc(t.link) + '" target="_blank" rel="noopener" title="打开 ' + esc(host2) + '">进入<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7"/><path d="M9 7h8v8"/></svg></a>'
+      : '<span class="go none" aria-hidden="true"></span>';
+    const name = (t.link ? '<a class="nm" href="' + esc(t.link) + '" target="_blank" rel="noopener" title="打开 ' + esc(host2) + '">' : '')
+      + esc(t.name) + (t.link ? '</a>' : '')
+      + ' <span class="pill ' + t.status + '">' + (NAME[t.status] || esc(t.status)) + '</span>'
+      + (t.code ? ' <span style="font-family:var(--mono);font-weight:500;color:var(--muted);font-size:11px">' + esc(t.code) + '</span>' : '');
+    return '<div class="tl-row ' + t.status + '">'
+      + '<div class="tl-name"><span class="tl-ico"><svg viewBox="0 0 24 24" aria-hidden="true">' + (ICON[t.id] || ICON.site) + '</svg></span>'
+      + '<span class="txt"><b>' + name + '</b><i title="' + esc(t.url) + '">' + esc(host2) + '</i></span></div>'
       + '<div class="bars">' + bars + '</div>'
       + '<div class="tl-stat"><b>' + uptime + '</b>' + fmtMs(t.ms) + '</div>'
+      + '<div class="tl-go">' + go + '</div>'
       + '</div>';
   }).join('');
 }
@@ -268,18 +393,18 @@ function renderEvents(snap) {
   const host = document.getElementById('events');
   const evs = snap.events || [];
   if (!evs.length) {
-    host.innerHTML = '<div class="ev-empty">最近 ' + snap.windowHours + ' 小时内没有状态变化。</div>';
+    host.innerHTML = '<div class="ev-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.6 2.6L16 9.5"/></svg>最近 ' + snap.windowHours + ' 小时内没有状态变化，一切平稳。</div>';
     return;
   }
   host.innerHTML = evs.map(function (e) {
     const cls = e.to === 'down' ? 'down' : e.to === 'warn' ? 'warn' : '';
     const detail = (e.to === 'down' || e.to === 'warn') && e.err
-      ? '<div class="ev-detail">' + e.err + (e.ms ? ' · ' + fmtMs(e.ms) : '') + '</div>'
+      ? '<div class="ev-detail">' + esc(e.err) + (e.ms ? ' · ' + fmtMs(e.ms) : '') + '</div>'
       : '';
     return '<div class="ev ' + cls + '">'
       + '<div class="ev-time">' + fmtDayTime(e.t) + '</div>'
-      + '<div class="ev-body"><b>' + e.name + '</b> <em>由</em> ' + (NAME[e.from] || e.from)
-      + ' <em>转为</em> ' + (NAME[e.to] || e.to) + '</div>'
+      + '<div class="ev-body"><b>' + esc(e.name) + '</b> <em>由</em> ' + (NAME[e.from] || esc(e.from))
+      + ' <em>转为</em> ' + (NAME[e.to] || esc(e.to)) + '</div>'
       + detail
       + '</div>';
   }).join('');
@@ -288,16 +413,27 @@ function renderEvents(snap) {
 function render(snap) {
   renderRows(snap);
   renderEvents(snap);
+  const overall = snap.overall;
+  document.getElementById('banner').className = 'banner ' + overall;
   const dot = document.getElementById('overall-dot');
-  dot.className = 'dot ' + snap.overall;
+  dot.className = 'dot ' + overall;
   document.getElementById('overall-text').textContent =
-    snap.overall === 'up' ? '全部服务正常'
-      : snap.overall === 'down' ? snap.down + ' 项服务不可用'
-      : snap.overall === 'warn' ? snap.warn + ' 项服务异常' : '正在首次探测…';
-  document.getElementById('overall-sub').textContent = '更新于 ' + fmtTime(snap.updatedAt);
+    overall === 'up' ? '全部服务正常'
+      : overall === 'down' ? snap.down + ' 项服务不可用'
+      : overall === 'warn' ? snap.warn + ' 项服务异常' : '正在首次探测…';
+  const okCount = snap.targets.filter(function (t) { return t.status === 'up'; }).length;
+  document.getElementById('c-ok').textContent = okCount;
+  document.getElementById('c-warn').textContent = snap.warn || 0;
+  document.getElementById('c-bad').textContent = snap.down || 0;
+  document.getElementById('c-warn-w').hidden = !snap.warn;
+  document.getElementById('c-bad-w').hidden = !snap.down;
+  document.getElementById('c-time').textContent = '更新于 ' + fmtTime(snap.updatedAt);
+  document.getElementById('overall-sub').textContent = '最近 ' + snap.windowHours + ' 小时 · 共 ' + snap.targets.length + ' 个目标';
   const probes = snap.targets.reduce(function (n, t) { return n + (t.probes || 0); }, 0);
   document.getElementById('probe-count').textContent = probes + ' 次探测 · ' + snap.targets.length + ' 个目标';
   document.getElementById('event-count').textContent = (snap.events || []).length + ' 条';
+  const ns = document.getElementById('notify-state');
+  if (ns) ns.textContent = snap.notify && snap.notify.enabled ? '异常告警：' + snap.notify.channel : '异常告警：未配置';
 }
 
 async function tick() {
@@ -316,10 +452,10 @@ document.getElementById('theme').addEventListener('click', function () {
 
 document.getElementById('refresh').addEventListener('click', async function () {
   const btn = document.getElementById('refresh');
-  btn.disabled = true; btn.textContent = '探测中…';
+  btn.disabled = true; btn.lastChild.textContent = '探测中…';
   try { await fetch('/api/refresh', { method: 'POST' }); } catch (e) {}
   await tick();
-  btn.disabled = false; btn.textContent = '立即探测';
+  btn.disabled = false; btn.lastChild.textContent = '立即探测';
 });
 
 render(initial);
