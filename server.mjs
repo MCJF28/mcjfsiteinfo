@@ -3,12 +3,17 @@
 // 放在和主站完全无关的地方（Infrlo 免费档），只做一件事：
 // 主站或网盘打不开的时候，让你能判断是"哪一层"出问题。
 //
+// 形态：按时间轴组织的状态页
+//   · 每个目标一行，横向 24 小时时间轴（15 分钟一格，共 96 格）
+//   · 下方按时间倒序的事件流：谁在几点从什么状态变成什么状态
+//   · 数据落盘到 ./data/state.json，容器重启后时间轴不会重置
+//
 // 设计约束（都是为了它自己别跟着挂）：
 //   1. 零依赖，只用 Node 内置模块；
 //   2. 页面完全自包含（见 page.mjs），不引用任何外部 CSS / JS / 字体 / 图片；
 //   3. 只发 GET 探测，不写任何远端数据；
 //   4. 连续失败 2 次才算 down，避免抖动误报；
-//   5. 数据只存在内存里，重启即清空 —— 它不需要精确历史，只需要"现在通不通"。
+//   5. 落盘失败不影响服务（退回纯内存）。
 //
 // 环境变量：
 //   PORT            平台注入；未注入时默认 5000（Infrlo 的反代指向 0.0.0.0:5000）
@@ -17,8 +22,11 @@
 //   TARGETS_JSON    覆盖默认目标（JSON 数组，见下方 DEFAULTS 结构）
 //   PAGE_TITLE      页面标题，默认 "MCJF 状态"
 //   PUBLIC          "0" 时不显示各目标的内部备注
+//   DATA_FILE       状态落盘路径，默认 ./data/state.json；设为 "" 关闭落盘
 
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { renderHtml } from './page.mjs';
 
 const PORT = Number(process.env.PORT || 5000); // Infrlo 把外部流量转到 0.0.0.0:5000
@@ -26,7 +34,14 @@ const INTERVAL = Math.max(15, Number(process.env.PROBE_INTERVAL || 60)) * 1000;
 const TIMEOUT = Math.max(1000, Number(process.env.TIMEOUT_MS || 8000));
 const TITLE = process.env.PAGE_TITLE || 'MCJF 状态';
 const SHOW_NOTE = process.env.PUBLIC !== '0';
-const KEEP = 240; // 每个目标保留最近 240 次探测（60s 间隔 ≈ 4 小时条带）
+const DATA_FILE = process.env.DATA_FILE === '' ? '' : (process.env.DATA_FILE || path.join(process.cwd(), 'data', 'state.json'));
+
+const BUCKET_MS = 15 * 60 * 1000; // 时间轴一格 15 分钟
+const WINDOW_MS = 24 * 3600 * 1000; // 时间轴长度 24 小时
+const BUCKETS = Math.round(WINDOW_MS / BUCKET_MS); // 96 格
+const MAX_EVENTS = 120;
+
+const LABEL = { up: '正常', warn: '异常', down: '不可用', unknown: '待探测' };
 
 /** 默认监控目标。expect 里列出的状态码都算"通"。 */
 const DEFAULTS = [
@@ -57,12 +72,88 @@ function loadTargets() {
 }
 
 const TARGETS = loadTargets();
+
+/** 每个目标：时间轴桶（按 15 分钟聚合）+ 当前状态 + 连续失败数 */
 const state = new Map(
   TARGETS.map((t) => [
     t.id,
-    { target: t, samples: [], consecutiveFails: 0, lastError: '', checking: false, checkedAt: 0 },
+    {
+      target: t,
+      buckets: new Map(), // key: 桶起点毫秒 → { ok, total, sumMs }
+      status: 'unknown',
+      consecutiveFails: 0,
+      lastError: '',
+      code: 0,
+      ms: null,
+      checkedAt: 0,
+      checking: false,
+    },
   ]),
 );
+
+/** 事件流：状态发生变化时才写一条 */
+const events = [];
+
+/* ------------------------------------------------------------------ 落盘 */
+
+let saveTimer = null;
+
+function scheduleSave() {
+  if (!DATA_FILE) return;
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    saveNow();
+  }, 5000).unref?.();
+}
+
+function saveNow() {
+  if (!DATA_FILE) return;
+  try {
+    const payload = {
+      savedAt: Date.now(),
+      targets: {},
+      events: events.slice(-MAX_EVENTS),
+    };
+    for (const [id, s] of state) {
+      payload.targets[id] = {
+        status: s.status,
+        consecutiveFails: s.consecutiveFails,
+        buckets: [...s.buckets.entries()].map(([t, b]) => [t, b.ok, b.total, b.sumMs]),
+      };
+    }
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    const tmp = DATA_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(payload));
+    fs.renameSync(tmp, DATA_FILE);
+  } catch (err) {
+    console.warn('[status] 落盘失败（继续走内存）：' + err.message);
+  }
+}
+
+function loadSaved() {
+  if (!DATA_FILE || !fs.existsSync(DATA_FILE)) return;
+  try {
+    const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const cutoff = Math.floor((Date.now() - WINDOW_MS) / BUCKET_MS) * BUCKET_MS;
+    for (const [id, s] of state) {
+      const saved = data.targets?.[id];
+      if (!saved) continue;
+      for (const [t, ok, total, sumMs] of saved.buckets || []) {
+        if (t >= cutoff) s.buckets.set(t, { ok, total, sumMs });
+      }
+      s.consecutiveFails = saved.consecutiveFails || 0;
+    }
+    for (const e of data.events || []) {
+      if (e && e.t >= Date.now() - WINDOW_MS) events.push(e);
+    }
+    console.log(`[status] 已恢复历史：${events.length} 条事件，桶 ${[...state.values()].reduce((n, s) => n + s.buckets.size, 0)} 个`);
+  } catch (err) {
+    console.warn('[status] 读取历史失败，按空状态启动：' + err.message);
+  }
+}
+
+/* ------------------------------------------------------------------ 探测 */
 
 async function probe(t) {
   const started = Date.now();
@@ -70,7 +161,7 @@ async function probe(t) {
     const res = await fetch(t.url, {
       method: 'GET',
       redirect: 'manual',
-      headers: { 'user-agent': 'mcjf-status/1.0 (+uptime check)', 'cache-control': 'no-cache' },
+      headers: { 'user-agent': 'mcjf-status/1.1 (+uptime check)', 'cache-control': 'no-cache' },
       signal: AbortSignal.timeout(TIMEOUT),
     });
     const ms = Date.now() - started;
@@ -86,55 +177,149 @@ async function probe(t) {
   }
 }
 
+function bucketOf(s, t) {
+  const key = Math.floor(t / BUCKET_MS) * BUCKET_MS;
+  let b = s.buckets.get(key);
+  if (!b) {
+    b = { ok: 0, total: 0, sumMs: 0 };
+    s.buckets.set(key, b);
+  }
+  return b;
+}
+
+function pruneBuckets(s) {
+  const cutoff = Math.floor((Date.now() - WINDOW_MS) / BUCKET_MS) * BUCKET_MS;
+  for (const key of s.buckets.keys()) {
+    if (key < cutoff) s.buckets.delete(key);
+  }
+}
+
+/** 由单次结果推当前状态：连续 2 次失败才算 down */
+function nextStatus(prev, ok, fails) {
+  if (ok) return fails > 0 ? 'warn' : 'up';
+  return fails >= 2 ? 'down' : 'warn';
+}
+
 async function runChecks() {
   for (const [, s] of state) {
     if (s.checking) continue;
     s.checking = true;
     const r = await probe(s.target);
     s.checking = false;
-    s.checkedAt = Date.now();
+
+    const t = Date.now();
+    s.checkedAt = t;
     s.consecutiveFails = r.ok ? 0 : s.consecutiveFails + 1;
     s.lastError = r.err;
-    s.samples.push({ t: s.checkedAt, ok: r.ok, ms: r.ms, code: r.code });
-    if (s.samples.length > KEEP) s.samples.shift();
+    s.code = r.code;
+    s.ms = r.ms;
+
+    const b = bucketOf(s, t);
+    b.total += 1;
+    if (r.ok) {
+      b.ok += 1;
+      b.sumMs += r.ms;
+    }
+
+    const next = nextStatus(s.status, r.ok, s.consecutiveFails);
+    if (next !== s.status) {
+      // 首次探测不算"事件"，避免重启后刷一堆 未知→正常
+      if (s.status !== 'unknown') {
+        events.push({
+          t,
+          id: s.target.id,
+          name: s.target.name,
+          from: s.status,
+          to: next,
+          code: r.code,
+          ms: r.ms,
+          err: r.err,
+        });
+        if (events.length > MAX_EVENTS * 2) events.splice(0, events.length - MAX_EVENTS);
+      }
+      s.status = next;
+    }
+
+    pruneBuckets(s);
   }
+  scheduleSave();
+}
+
+/* ------------------------------------------------------------------ 汇总 */
+
+function buildTimeline(s) {
+  const now = Date.now();
+  const lastKey = Math.floor(now / BUCKET_MS) * BUCKET_MS;
+  const out = [];
+  for (let i = BUCKETS - 1; i >= 0; i--) {
+    const key = lastKey - i * BUCKET_MS;
+    const b = s.buckets.get(key);
+    out.push({
+      t: key,
+      total: b ? b.total : 0,
+      ok: b ? b.ok : 0,
+      avgMs: b && b.ok ? Math.round(b.sumMs / b.ok) : null,
+    });
+  }
+  return out;
 }
 
 function summarize() {
   const now = Date.now();
   const targets = [];
   for (const [, s] of state) {
-    const snaps = s.samples;
-    const last = snaps[snaps.length - 1] || null;
-    const window = snaps.filter((x) => now - x.t <= 24 * 3600 * 1000);
-    const okCount = window.filter((x) => x.ok).length;
-    const okSnaps = window.filter((x) => x.ok && x.ms > 0);
-    const avgMs = okSnaps.length ? Math.round(okSnaps.reduce((n, x) => n + x.ms, 0) / okSnaps.length) : null;
-    const status = !last
-      ? 'unknown'
-      : last.ok
-        ? s.consecutiveFails > 0 ? 'warn' : 'up'
-        : s.consecutiveFails >= 2 ? 'down' : 'warn';
+    const timeline = buildTimeline(s);
+    let total = 0;
+    let ok = 0;
+    let msSum = 0;
+    let msCount = 0;
+    for (const b of timeline) {
+      total += b.total;
+      ok += b.ok;
+      if (b.avgMs != null) {
+        msSum += b.avgMs * b.ok;
+        msCount += b.ok;
+      }
+    }
     targets.push({
       id: s.target.id,
       name: s.target.name,
       url: s.target.url,
       note: SHOW_NOTE ? s.target.note : '',
-      status,
-      code: last?.code ?? 0,
-      ms: last?.ms ?? null,
-      avgMs,
+      status: s.status,
+      code: s.code,
+      ms: s.ms,
+      avgMs: msCount ? Math.round(msSum / msCount) : null,
       lastError: s.lastError,
       checkedAt: s.checkedAt,
-      uptime: window.length ? Number(((100 * okCount) / window.length).toFixed(1)) : null,
-      samples: snaps.slice(-60).map((x) => ({ ok: x.ok, ms: x.ms, t: x.t })),
+      uptime: total ? Number(((100 * ok) / total).toFixed(2)) : null,
+      probes: total,
+      failures: total - ok,
+      timeline,
     });
   }
+
   const bad = targets.filter((t) => t.status === 'down').length;
   const warn = targets.filter((t) => t.status === 'warn').length;
   const overall = bad ? 'down' : warn ? 'warn' : targets.some((t) => t.status === 'unknown') ? 'unknown' : 'up';
-  return { ok: true, page: 'mcjf-status', overall, down: bad, warn, intervalSec: INTERVAL / 1000, updatedAt: now, targets };
+
+  return {
+    ok: true,
+    page: 'mcjf-status',
+    overall,
+    down: bad,
+    warn,
+    intervalSec: INTERVAL / 1000,
+    bucketMinutes: BUCKET_MS / 60000,
+    windowHours: WINDOW_MS / 3600000,
+    updatedAt: now,
+    targets,
+    events: events.slice(-MAX_EVENTS).sort((a, b) => b.t - a.t),
+    labels: LABEL,
+  };
 }
+
+/* ------------------------------------------------------------------ 路由 */
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -183,8 +368,10 @@ const server = http.createServer(async (req, res) => {
   res.end('not found\n');
 });
 
+loadSaved();
+
 server.listen(PORT, '0.0.0.0', async () => {
-  console.log(`[status] listening 0.0.0.0:${PORT} | targets=${TARGETS.length} | interval=${INTERVAL / 1000}s`);
+  console.log(`[status] listening 0.0.0.0:${PORT} | targets=${TARGETS.length} | interval=${INTERVAL / 1000}s | data=${DATA_FILE || '(内存)'}`);
   await runChecks();
   setInterval(() => runChecks().catch((e) => console.warn('[status] 探测出错：' + e.message)), INTERVAL);
 });
@@ -192,6 +379,7 @@ server.listen(PORT, '0.0.0.0', async () => {
 for (const sig of ['SIGTERM', 'SIGINT']) {
   process.on(sig, () => {
     console.log('[status] ' + sig + '，退出');
+    saveNow();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref();
   });
