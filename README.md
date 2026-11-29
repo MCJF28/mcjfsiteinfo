@@ -14,14 +14,19 @@
 **2. 时间轴**（最近 24 小时，每格 15 分钟，共 96 格）
 
 ```
-服务                24 小时前      18h        12h        6h       现在      可用率
-主站  正常         ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   100%
-论坛  正常         ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▯▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   96.1%
+服务                        24 小时前      18h      12h       6h      现在     可用率
+› MCJF 站点  6 个网址      ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   100%
+    mcjf.site   正常 200    ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   100%
+    mcjf1.us.ci 正常 200    ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   100%
+  论坛          正常 200    ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▯▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮   96.1%
 ```
 
+- 同一个 `group` 的目标默认**折叠成一行**，点行（或 ⌄ 图标）展开明细；展开状态记在 `localStorage`
+- 组的时间轴是组内所有网址逐格合并：任一处失败，那一格就不是全绿
 - 绿 = 该 15 分钟内全部探测通过；橙 = 部分失败；红 = 全部失败；灰 = 无数据
 - 鼠标悬停任意格子：显示该时段的起止时间、探测次数、失败次数、平均延迟
-- 右侧是可率 24 小时可用率和最近一次延迟
+- 右侧是 24 小时可用率和最近一次延迟
+- `?open=MCJF 站点` 可以直接带着展开状态打开（写通知、发链接用）
 
 **3. 事件时间轴**（按时间倒序）
 
@@ -37,15 +42,27 @@
 
 ## 它监控什么
 
-| 目标 | 地址 | 判定 |
+域名清单用 Cloudflare API 实查（DNS 记录 + Pages 自定义域）后逐个探测确认。**MCJF 站点**这一组是同一个 Pages 产物挂的 6 个域名，默认折叠成一行：
+
+| 组 / 目标 | 地址 | 判定 |
 |---|---|---|
-| 主站 | `https://mcjf.site/` | 200 |
+| **MCJF 站点**（6 个网址，折叠） | | |
+| └ mcjf.site | `https://mcjf.site/` | 200 |
+| └ mcjf1.us.ci | `https://mcjf1.us.ci/` | 200 |
+| └ mcjf.us.ci | `https://mcjf.us.ci/` | 200 |
+| └ mcjf.cc.cd | `https://mcjf.cc.cd/` | 200 |
+| └ mcjf.ccwu.cc | `https://mcjf.ccwu.cc/` | 200 |
+| └ mcjfgo.cc.cd | `https://mcjfgo.cc.cd/` | 200 |
 | 论坛 | `https://mcjf.site/mcjf/forum/` | 200 |
 | 网盘 | `https://netdisk.mcjf.site/` | 200/301/302/401 |
-| 反代 relay | `https://relay.mcjf.site/healthz` | 200 |
+| VPN | `https://vpn.mcjf.site/` | 200（独立 Pages `mcjf-locate2`） |
+| 邮箱 | `https://mail.mcjf.site/` | 200（Workers 自定义域） |
+| 直播流 | `https://live.mcjf.site/` | 200（`mcjf-live`，纯文本端点） |
 | B2 存储 | `https://s3.us-west-004.backblazeb2.com/MCJFblog/` | 200 或 403（未签名） |
 
-默认每 60 秒探测一轮；连续失败 **2 次**才判定 `down`，避免网络抖动误报。
+有意不监控：`netdisk.mcjf.us.ci` / `netdisk.mcjfgo.cc.cd`（Tunnel 只绑了 `netdisk.mcjf.site`，这俩恒为 530）、`2.mcjf.cc.cd`（未开代理的旧 CNAME，522）、`relay.mcjf.site`（已按要求从监控里换成 VPN）。
+
+默认每 60 秒探测一轮（6 路并发），连续失败 **2 次**才判定 `down`，避免网络抖动误报。
 
 ## 历史会保留
 
@@ -105,6 +122,7 @@
 |---|---|---|
 | `PORT` | `5000` | Infrlo 的反代指向 `0.0.0.0:5000`；平台注入 `PORT` 时以注入值为准 |
 | `PROBE_INTERVAL` | `60` | 探测间隔（秒），最小 15 |
+| `PROBE_CONCURRENCY` | `6` | 单轮并发探测数 |
 | `TIMEOUT_MS` | `8000` | 单次探测超时 |
 | `TARGETS_JSON` | 内置 5 个 | 自定义监控目标，格式见下 |
 | `PAGE_TITLE` | `MCJF 状态` | 页面标题 |
@@ -120,11 +138,12 @@
 | `ADMIN_TOKEN` | 无 | 测试接口口令；不设则 `/api/notify/test` 返回 404 |
 | `STATUS_URL` | 无 | 通知里附的状态页链接 |
 
-`TARGETS_JSON` 示例（`link` 是页面"进入"按钮的跳转地址，留空则不显示按钮；`id` 取 `site/forum/netdisk/relay/b2` 会套用对应图标）：
+`TARGETS_JSON` 示例（`link` 是页面"进入"按钮的跳转地址，留空则不显示；`group` 相同的目标会折叠成一行；`id` 取 `site/forum/netdisk/vpn/mail/live/b2` 会套用对应图标）：
 
 ```json
 [
-  { "id": "site", "name": "主站", "url": "https://mcjf.site/", "expect": [200], "note": "Pages", "link": "https://mcjf.site/" },
+  { "id": "site", "name": "mcjf.site", "url": "https://mcjf.site/", "expect": [200], "note": "主域名", "link": "https://mcjf.site/", "group": "MCJF 站点" },
+  { "id": "site-2", "name": "mcjf.us.ci", "url": "https://mcjf.us.ci/", "expect": [200], "note": "备用域名", "link": "https://mcjf.us.ci/", "group": "MCJF 站点" },
   { "id": "netdisk", "name": "网盘", "url": "https://netdisk.mcjf.site/", "expect": [200,302], "note": "Tunnel", "link": "https://netdisk.mcjf.site/" }
 ]
 ```

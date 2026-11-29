@@ -47,12 +47,29 @@ const MAX_EVENTS = 120;
 
 const LABEL = { up: '正常', warn: '异常', down: '不可用', unknown: '待探测' };
 
-/** 默认监控目标。expect 里列出的状态码都算"通"；link 是页面"进入"按钮跳转地址（留空则不显示按钮）。 */
+/** 同 group 的目标在页面上会折叠成一行，点击才展开明细。 */
+const SITE_GROUP = 'MCJF 站点';
+
+/**
+ * 默认监控目标。expect 里列出的状态码都算"通"；link 是页面"进入"按钮跳转地址（留空则不显示按钮）。
+ * 域名清单来自 Cloudflare API 实查（DNS 记录 + Pages 自定义域），已逐个探测确认可用：
+ *   主站 mcjfsite11 绑了 6 个域名，全部指向同一份产物；
+ *   vpn.mcjf.site → mcjf-locate2.pages.dev；netdisk → Tunnel；mail → Workers 自定义域。
+ * 有意不监控：netdisk.mcjf.us.ci / netdisk.mcjfgo.cc.cd（Tunnel 只绑了 mcjf.site，本来就是 530）、
+ * 2.mcjf.cc.cd（未开代理的旧 CNAME，522）、relay.mcjf.site（用户已要求换成 VPN）。
+ */
 const DEFAULTS = [
-  { id: 'site', name: '主站', url: 'https://mcjf.site/', expect: [200], note: 'Pages · mcjfsite11', link: 'https://mcjf.site/' },
+  { id: 'site', name: 'mcjf.site', url: 'https://mcjf.site/', expect: [200], group: SITE_GROUP, note: '主域名', link: 'https://mcjf.site/' },
+  { id: 'site-2', name: 'mcjf1.us.ci', url: 'https://mcjf1.us.ci/', expect: [200], group: SITE_GROUP, note: '备用域名', link: 'https://mcjf1.us.ci/' },
+  { id: 'site-3', name: 'mcjf.us.ci', url: 'https://mcjf.us.ci/', expect: [200], group: SITE_GROUP, note: '备用域名', link: 'https://mcjf.us.ci/' },
+  { id: 'site-4', name: 'mcjf.cc.cd', url: 'https://mcjf.cc.cd/', expect: [200], group: SITE_GROUP, note: '备用域名', link: 'https://mcjf.cc.cd/' },
+  { id: 'site-5', name: 'mcjf.ccwu.cc', url: 'https://mcjf.ccwu.cc/', expect: [200], group: SITE_GROUP, note: '备用域名', link: 'https://mcjf.ccwu.cc/' },
+  { id: 'site-6', name: 'mcjfgo.cc.cd', url: 'https://mcjfgo.cc.cd/', expect: [200], group: SITE_GROUP, note: '备用域名', link: 'https://mcjfgo.cc.cd/' },
   { id: 'forum', name: '论坛', url: 'https://mcjf.site/mcjf/forum/', expect: [200], note: '主站内的路由', link: 'https://mcjf.site/mcjf/forum/' },
   { id: 'netdisk', name: '网盘', url: 'https://netdisk.mcjf.site/', expect: [200, 301, 302, 401], note: 'Cloudflare Tunnel', link: 'https://netdisk.mcjf.site/' },
-  { id: 'relay', name: '反代 relay', url: 'https://relay.mcjf.site/healthz', expect: [200], note: '独立 Pages 项目，可舍弃', link: 'https://relay.mcjf.site/' },
+  { id: 'vpn', name: 'VPN', url: 'https://vpn.mcjf.site/', expect: [200], note: '独立 Pages 项目 mcjf-locate2', link: 'https://vpn.mcjf.site/' },
+  { id: 'mail', name: '邮箱', url: 'https://mail.mcjf.site/', expect: [200], note: 'Workers 自定义域', link: 'https://mail.mcjf.site/' },
+  { id: 'live', name: '直播流', url: 'https://live.mcjf.site/', expect: [200], note: 'mcjf-live · 纯文本端点', link: '' },
   { id: 'b2', name: 'B2 存储', url: 'https://s3.us-west-004.backblazeb2.com/MCJFblog/', expect: [200, 403], note: '403 也算通（未带签名）', link: '' },
 ];
 
@@ -69,6 +86,7 @@ function loadTargets() {
       expect: Array.isArray(t.expect) && t.expect.length ? t.expect : [200],
       note: t.note || '',
       link: typeof t.link === 'string' ? t.link : '',
+      group: typeof t.group === 'string' ? t.group : '',
     }));
   } catch (err) {
     console.warn('[status] TARGETS_JSON 解析失败，回退默认目标：' + err.message);
@@ -218,47 +236,49 @@ function nextStatus(prev, ok, fails) {
   return fails >= 2 ? 'down' : 'warn';
 }
 
-async function runChecks() {
-  for (const [, s] of state) {
-    if (s.checking) continue;
-    s.checking = true;
-    const r = await probe(s.target);
-    s.checking = false;
+/** 并发上限：目标变多以后串行会跑不完一轮（12 个 × 8s 最坏就超 60s 周期了） */
+const CONCURRENCY = Math.max(1, Number(process.env.PROBE_CONCURRENCY || 6));
 
-    const t = Date.now();
-    s.checkedAt = t;
-    s.consecutiveFails = r.ok ? 0 : s.consecutiveFails + 1;
-    s.lastError = r.err;
-    s.code = r.code;
-    s.ms = r.ms;
+async function checkOne(s) {
+  if (s.checking) return;
+  s.checking = true;
+  const r = await probe(s.target);
+  s.checking = false;
 
-    const b = bucketOf(s, t);
-    b.total += 1;
-    if (r.ok) {
-      b.ok += 1;
-      b.sumMs += r.ms;
-    }
+  const t = Date.now();
+  s.checkedAt = t;
+  s.consecutiveFails = r.ok ? 0 : s.consecutiveFails + 1;
+  s.lastError = r.err;
+  s.code = r.code;
+  s.ms = r.ms;
 
-    const next = nextStatus(s.status, r.ok, s.consecutiveFails);
-    if (next !== s.status) {
-      // 首次探测不算"事件"，避免重启后刷一堆 未知→正常
-      if (s.status !== 'unknown') {
-        const wasDown = s.status === 'warn' || s.status === 'down';
-        const evt = {
-          t,
-          id: s.target.id,
-          name: s.target.name,
-          from: s.status,
-          to: next,
-          code: r.code,
-          ms: r.ms,
-          err: r.err,
-          fails: s.consecutiveFails,
-          downSince: wasDown ? s.downSince : 0,
-        };
-        events.push(evt);
-        if (events.length > MAX_EVENTS * 2) events.splice(0, events.length - MAX_EVENTS);
-        if (next === 'warn' || next === 'down') s.downSince = s.downSince || t;
+  const b = bucketOf(s, t);
+  b.total += 1;
+  if (r.ok) {
+    b.ok += 1;
+    b.sumMs += r.ms;
+  }
+
+  const next = nextStatus(s.status, r.ok, s.consecutiveFails);
+  if (next !== s.status) {
+    // 首次探测不算"事件"，避免重启后刷一堆 未知→正常
+    if (s.status !== 'unknown') {
+      const wasDown = s.status === 'warn' || s.status === 'down';
+      const evt = {
+        t,
+        id: s.target.id,
+        name: s.target.name,
+        from: s.status,
+        to: next,
+        code: r.code,
+        ms: r.ms,
+        err: r.err,
+        fails: s.consecutiveFails,
+        downSince: wasDown ? s.downSince : 0,
+      };
+      events.push(evt);
+      if (events.length > MAX_EVENTS * 2) events.splice(0, events.length - MAX_EVENTS);
+      if (next === 'warn' || next === 'down') s.downSince = s.downSince || t;
         if (next === 'up') s.downSince = 0;
         notify(evt).catch(() => {});
       } else if (next === 'warn' || next === 'down') {
@@ -268,6 +288,12 @@ async function runChecks() {
     }
 
     pruneBuckets(s);
+}
+
+async function runChecks() {
+  const list = [...state.values()].filter((s) => !s.checking);
+  for (let i = 0; i < list.length; i += CONCURRENCY) {
+    await Promise.all(list.slice(i, i + CONCURRENCY).map((s) => checkOne(s).catch(() => {})));
   }
   scheduleSave();
   scheduleRecheck();
@@ -314,6 +340,7 @@ function summarize() {
       name: s.target.name,
       url: s.target.url,
       link: s.target.link || '',
+      group: s.target.group || '',
       note: SHOW_NOTE ? s.target.note : '',
       status: s.status,
       code: s.code,
