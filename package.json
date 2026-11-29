@@ -1,0 +1,15 @@
+{
+  "name": "mcjf-status",
+  "version": "1.0.0",
+  "private": true,
+  "description": "mcjf.site 的旁路状态页：主站或网盘打不开时，用来看是哪一层出问题。零依赖，跑在 Infrlo 免费档。",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
